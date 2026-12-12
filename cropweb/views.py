@@ -1,166 +1,168 @@
-import pickle
-from django.shortcuts import render
-from flask import Markup
-from matplotlib.style import context
-from extra.disease import disease_dic
-# Create your views here.
-from django.shortcuts import render, redirect
-from django.http import HttpResponseRedirect, HttpResponse
-from django.views.generic import View
-from django.contrib import messages
-from django.contrib.auth.decorators import login_required
-from django.contrib.auth import authenticate, logout, login
-from django.http import Http404
-from django.core.files.storage import FileSystemStorage
-import tensorflow as tf
-from PIL import Image
+import json
+from pathlib import Path
+
+import joblib
 import numpy as np
-import cv2
+import onnxruntime as ort
 import pandas as pd
-import matplotlib.pyplot as plt
-import tensorflow_hub as hub
-from keras.models import load_model
-import sklearn
 from django import template
+from django.core.files.storage import FileSystemStorage
+from django.http import HttpResponseRedirect
+from django.shortcuts import render
+from django.utils.safestring import mark_safe
+from PIL import Image
+
+from extra.disease import disease_dic
+
 register = template.Library()
 
+BASE_DIR = Path(__file__).resolve().parent.parent
+SAVED_MODEL_DIR = BASE_DIR / "saved_model"
 
-with open('./saved_model/RandomForest.pkl', 'rb') as f:
-    crop_model = pickle.load(f)
-# Plant leaves classes 38 total
-class_names = ['Apple___Apple_scab',
- 'Apple___Black_rot',
- 'Apple___Cedar_apple_rust',
- 'Apple___healthy',
- 'Blueberry___healthy',
- 'Cherry_(including_sour)___Powdery_mildew',
- 'Cherry_(including_sour)___healthy',
- 'Corn_(maize)___Cercospora_leaf_spot Gray_leaf_spot',
- 'Corn_(maize)___Common_rust_',
- 'Corn_(maize)___Northern_Leaf_Blight',
- 'Corn_(maize)___healthy',
- 'Grape___Black_rot',
- 'Grape___Esca_(Black_Measles)',
- 'Grape___Leaf_blight_(Isariopsis_Leaf_Spot)',
- 'Grape___healthy',
- 'Orange___Haunglongbing_(Citrus_greening)',
- 'Peach___Bacterial_spot',
- 'Peach___healthy',
- 'Pepper,_bell___Bacterial_spot',
- 'Pepper,_bell___healthy',
- 'Potato___Early_blight',
- 'Potato___Late_blight',
- 'Potato___healthy',
- 'Raspberry___healthy',
- 'Soybean___healthy',
- 'Squash___Powdery_mildew',
- 'Strawberry___Leaf_scorch',
- 'Strawberry___healthy',
- 'Tomato___Bacterial_spot',
- 'Tomato___Early_blight',
- 'Tomato___Late_blight',
- 'Tomato___Leaf_Mold',
- 'Tomato___Septoria_leaf_spot',
- 'Tomato___Spider_mites Two-spotted_spider_mite',
- 'Tomato___Target_Spot',
- 'Tomato___Tomato_Yellow_Leaf_Curl_Virus',
- 'Tomato___Tomato_mosaic_virus',
- 'Tomato___healthy']
-supplement_info = pd.read_csv('supplement_info.csv',encoding='cp1252')
-disease_info = pd.read_csv('disease_info.csv' , encoding='cp1252')
+# Load winning crop recommendation model once at startup
+_crop_bundle = joblib.load(SAVED_MODEL_DIR / "best_crop_model.joblib")
+crop_model = _crop_bundle["model"]
+crop_label_encoder = _crop_bundle["label_encoder"]
+crop_feature_names = _crop_bundle["feature_names"]
+
+# Load trained MobileNetV3 ONNX model once at startup (falls back to base CNN ONNX if absent)
+_mobilenet_onnx = SAVED_MODEL_DIR / "mobilenetv3_disease.onnx"
+_mobilenet_meta = SAVED_MODEL_DIR / "mobilenetv3_metadata.json"
+_use_mobilenet = _mobilenet_onnx.exists() and _mobilenet_meta.exists()
+_disease_onnx_path = _mobilenet_onnx if _use_mobilenet else SAVED_MODEL_DIR / "detect_using_cnn.onnx"
+
+_ort_opts = ort.SessionOptions()
+_ort_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+disease_session = ort.InferenceSession(
+    str(_disease_onnx_path),
+    sess_options=_ort_opts,
+    providers=["CPUExecutionProvider"],
+)
+_disease_input_name = disease_session.get_inputs()[0].name
+
+_BASE_38_CLASSES = [
+    "Apple___Apple_scab",
+    "Apple___Black_rot",
+    "Apple___Cedar_apple_rust",
+    "Apple___healthy",
+    "Blueberry___healthy",
+    "Cherry_(including_sour)___Powdery_mildew",
+    "Cherry_(including_sour)___healthy",
+    "Corn_(maize)___Cercospora_leaf_spot Gray_leaf_spot",
+    "Corn_(maize)___Common_rust_",
+    "Corn_(maize)___Northern_Leaf_Blight",
+    "Corn_(maize)___healthy",
+    "Grape___Black_rot",
+    "Grape___Esca_(Black_Measles)",
+    "Grape___Leaf_blight_(Isariopsis_Leaf_Spot)",
+    "Grape___healthy",
+    "Orange___Haunglongbing_(Citrus_greening)",
+    "Peach___Bacterial_spot",
+    "Peach___healthy",
+    "Pepper,_bell___Bacterial_spot",
+    "Pepper,_bell___healthy",
+    "Potato___Early_blight",
+    "Potato___Late_blight",
+    "Potato___healthy",
+    "Raspberry___healthy",
+    "Soybean___healthy",
+    "Squash___Powdery_mildew",
+    "Strawberry___Leaf_scorch",
+    "Strawberry___healthy",
+    "Tomato___Bacterial_spot",
+    "Tomato___Early_blight",
+    "Tomato___Late_blight",
+    "Tomato___Leaf_Mold",
+    "Tomato___Septoria_leaf_spot",
+    "Tomato___Spider_mites Two-spotted_spider_mite",
+    "Tomato___Target_Spot",
+    "Tomato___Tomato_Yellow_Leaf_Curl_Virus",
+    "Tomato___Tomato_mosaic_virus",
+    "Tomato___healthy",
+]
+
+class_names = (
+    json.loads(_mobilenet_meta.read_text())["class_names"]
+    if _use_mobilenet
+    else _BASE_38_CLASSES
+)
+
+supplement_info = pd.read_csv(BASE_DIR / "supplement_info.csv", encoding="cp1252")
+disease_info = pd.read_csv(BASE_DIR / "disease_info.csv", encoding="cp1252")
+_supplement_by_disease = supplement_info.set_index("disease_name").to_dict("index")
+
 
 def index(request):
-    return render(request, 'index.html')
+    return render(request, "index.html")
 
-def weather_fetch(url):
-    pass
-#Crop Recommendation
-def recommend(value):
-    return
+
 def crop_predict(request):
-    if request.method == 'POST':
-        N = int(request.POST['nitrogen'])
-        print(N)
-        P = int(request.POST['phosphorous'])
-        K = int(request.POST['pottasium'])
-        temperature = float(request.POST['Temperature'])
-        humidity = float(request.POST['humidity'])
-        ph = float(request.POST['ph'])
-        rainfall = float(request.POST['rainfall'])
-        data = np.array([[N, P, K, temperature, humidity, ph, rainfall]])
-        my_prediction = crop_model.predict(data)
-        final_prediction = my_prediction[0]
-        context={'final':final_prediction,}
-        return render(request, 'crop-result.html',context=context)
+    if request.method == "POST":
+        values = [
+            float(request.POST["nitrogen"]),
+            float(request.POST["phosphorous"]),
+            float(request.POST["pottasium"]),
+            float(request.POST["Temperature"]),
+            float(request.POST["humidity"]),
+            float(request.POST["ph"]),
+            float(request.POST["rainfall"]),
+        ]
+        data = pd.DataFrame([values], columns=crop_feature_names)
+        pred_idx = crop_model.predict(data)[0]
+        final_prediction = crop_label_encoder.inverse_transform([pred_idx])[0]
+        return render(request, "crop-result.html", context={"final": final_prediction})
 
-    return render(request, 'crop.html')
- 
+    return render(request, "crop.html")
 
 
 def crop_recommend(request):
-    title = 'Grow Smart: Crop Recommendation'
-    return render(request, 'crop_recom.html')
+    return render(request, "crop_recom.html")
+
 
 def geo_coming(request):
-    title = 'Coming soon'
-    return render(request, 'coming_soon.html')
-# Plant Disease detection sector
-def predict_image(url):
-    model = load_model(r'.\saved_model\detect_using_cnn.h5')
-    path = url
-    image = cv2.imread(path)
-    image = np.array(
-        Image.open(path).convert("RGB").resize((224, 224)) # image resizing
-    )
+    return render(request, "coming_soon.html")
 
-    image = image/255 # normalize the image in 0 to 1 range
-    img_array = tf.expand_dims(image, 0)
-    predictions = model.predict(img_array)
 
-    print("Predictions:",predictions)
+def predict_image(path):
+    with Image.open(path) as img:
+        image = np.asarray(img.convert("RGB").resize((224, 224)), dtype=np.float32) / 255.0
+    img_array = np.expand_dims(image, axis=0)
+    return disease_session.run(None, {_disease_input_name: img_array})[0]
 
-    predicted_class = class_names[np.argmax(predictions[0])]
-    confidence = round(100 * (np.max(predictions[0])), 2)
-    print("class:", predicted_class)
-    print("confidence:", confidence)
-    return predictions
+
 def disease_detect(request):
-    title="Grow Smart: Disease Detection"
-    if request.method == 'POST':
-        if 'image' not in request.FILES:
+    if request.method == "POST":
+        if "image" not in request.FILES:
             return HttpResponseRedirect(request.path_info)
-        file = request.FILES['image']
-        print(file)
+        file = request.FILES["image"]
         fs = FileSystemStorage()
-        a = fs.save(file.name,file)
-        path=fs.url(a)
-        img='.'+path
-        pred = predict_image(img)
-        predc=np.argmax(pred[0])
-        print(predc)
-        predicted_class = class_names[np.argmax(pred[0])]
-        print(predicted_class)
-        prediction = Markup(str(disease_dic[predicted_class])) 
-        supplement_name = supplement_info['supplement name'][predc]
-        supplement_image_url = supplement_info['supplement image'][predc]
-        supplement_buy_link = supplement_info['buy link'][predc]
-        context={'prediction' : prediction,
-                'MOD':img,
-                'supplement_name': supplement_name,
-                'supplement_image_url': supplement_image_url,
-                'supplement_buy_link': supplement_buy_link}
-        return render(request, 'disease-result.html', context)
-    return render(request,'disease.html')
-def fertstore(request):
-    supplement_image = list(supplement_info['supplement image'])
-    supplement_name = list(supplement_info['supplement name'])
-    supplement_index=list(supplement_info['index'])
-    disease = list(disease_info['disease_name'])
-    buy = list(supplement_info['buy link'])
-    context={'supplement_image': supplement_image,
-            'supplement_name': supplement_name,
-            'lengt': supplement_index,
-            'disease': disease,
-            'buy': buy}
-    return render(request,'store.html', context)
+        saved_name = fs.save(file.name, file)
+        file_path = fs.path(saved_name)
+        media_url = fs.url(saved_name)
 
+        pred = predict_image(file_path)
+        predc = int(np.argmax(pred[0]))
+        predicted_class = class_names[predc]
+        prediction = mark_safe(str(disease_dic[predicted_class]))
+        supp = _supplement_by_disease.get(predicted_class) or supplement_info.iloc[predc]
+
+        context = {
+            "prediction": prediction,
+            "MOD": media_url,
+            "supplement_name": supp["supplement name"],
+            "supplement_image_url": supp["supplement image"],
+            "supplement_buy_link": supp["buy link"],
+        }
+        return render(request, "disease-result.html", context)
+    return render(request, "disease.html")
+
+
+def fertstore(request):
+    context = {
+        "supplement_image": list(supplement_info["supplement image"]),
+        "supplement_name": list(supplement_info["supplement name"]),
+        "lengt": list(supplement_info["index"]),
+        "disease": list(disease_info["disease_name"]),
+        "buy": list(supplement_info["buy link"]),
+    }
+    return render(request, "store.html", context)

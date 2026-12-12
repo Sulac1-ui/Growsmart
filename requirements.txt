@@ -1,0 +1,8 @@
+# Production serving dependencies (no TensorFlow required)
+Django>=4.2,<5.2
+onnxruntime>=1.18.0
+numpy>=1.26.0
+pandas>=2.1.0
+pillow>=10.0.0
+scikit-learn>=1.4.0
+joblib>=1.3.0
