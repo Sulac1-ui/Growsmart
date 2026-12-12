@@ -1,0 +1,59 @@
+{
+  "dataset": "Crop_classification.csv",
+  "rows": 2200,
+  "features": [
+    "N",
+    "P",
+    "K",
+    "temperature",
+    "humidity",
+    "ph",
+    "rainfall"
+  ],
+  "num_classes": 22,
+  "folds": 5,
+  "winner": "RandomForest",
+  "saved_model_path": "saved_model/best_crop_model.joblib",
+  "results": [
+    {
+      "model": "RandomForest",
+      "cv_accuracy_mean": 0.995909,
+      "cv_accuracy_std": 0.00265,
+      "cv_macro_f1_mean": 0.995901,
+      "cv_macro_f1_std": 0.002656,
+      "fit_time_s": 0.2261,
+      "inference_ms": 14.2651,
+      "size_kb": 1034.69
+    },
+    {
+      "model": "XGBoost",
+      "cv_accuracy_mean": 0.993182,
+      "cv_accuracy_std": 0.002875,
+      "cv_macro_f1_mean": 0.993167,
+      "cv_macro_f1_std": 0.002895,
+      "fit_time_s": 2.9427,
+      "inference_ms": 0.8632,
+      "size_kb": 355.25
+    },
+    {
+      "model": "LightGBM",
+      "cv_accuracy_mean": 0.990909,
+      "cv_accuracy_std": 0.002033,
+      "cv_macro_f1_mean": 0.990857,
+      "cv_macro_f1_std": 0.002056,
+      "fit_time_s": 3.4843,
+      "inference_ms": 0.5867,
+      "size_kb": 938.2
+    },
+    {
+      "model": "KNN",
+      "cv_accuracy_mean": 0.972273,
+      "cv_accuracy_std": 0.007244,
+      "cv_macro_f1_mean": 0.972072,
+      "cv_macro_f1_std": 0.007342,
+      "fit_time_s": 0.0022,
+      "inference_ms": 0.7771,
+      "size_kb": 179.6
+    }
+  ]
+}
